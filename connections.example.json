@@ -1,0 +1,28 @@
+{
+  "dev": {
+    "server": "your-dev-server.database.windows.net",
+    "port": 1433,
+    "database": "YourDevDatabase",
+    "auth": "sql",
+    "user": "your_sql_login",
+    "password_env": "DEV_PASSWORD",
+    "trust_cert": true,
+    "readonly": false
+  },
+  "prod": {
+    "server": "your-prod-server.database.windows.net",
+    "port": 1433,
+    "database": "YourProdDatabase",
+    "auth": "aad-integrated",
+    "trust_cert": false,
+    "readonly": true
+  },
+  "synapse": {
+    "server": "your-workspace.sql.azuresynapse.net",
+    "port": 1433,
+    "database": "YourDedicatedPool",
+    "auth": "aad-interactive",
+    "trust_cert": false,
+    "readonly": true
+  }
+}
