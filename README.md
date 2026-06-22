@@ -139,6 +139,35 @@ in the host's `env` block:
 Restart your MCP client, then try: *"using sql-multi, list databases"* →
 *"list tables in dev"*.
 
+### Use with Claude Desktop
+
+[Claude Desktop](https://claude.ai/download) reads its MCP servers from
+`claude_desktop_config.json`. Open it from **Settings → Developer → Edit Config**
+(this creates the file if it doesn't exist), or edit it directly:
+
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+
+Add this server under `mcpServers`, using **absolute paths** to the venv's
+Python and `server.py` (passwords can stay in `.env` instead of `env`):
+
+```json
+{
+  "mcpServers": {
+    "sql-multi": {
+      "command": "C:\\path\\to\\mcp-sql-multi\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\mcp-sql-multi\\server.py"],
+      "env": { "DEV_PASSWORD": "set-here-or-in-.env" }
+    }
+  }
+}
+```
+
+On macOS the paths are POSIX, e.g. `"command": "/Users/you/mcp-sql-multi/.venv/bin/python"`.
+Save the file and **fully quit and reopen Claude Desktop** (use *Quit* from the
+tray/menu-bar icon — closing the window isn't enough). The server's tools then
+appear in the tools (🔌) menu of a new chat.
+
 ## Safety
 
 - Read-only targets refuse write/DDL statements (regex guard).
