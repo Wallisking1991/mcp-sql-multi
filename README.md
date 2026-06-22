@@ -1,5 +1,7 @@
 # mcp-sql-multi
 
+[![CI](https://github.com/rajivdatta/mcp-sql-multi/actions/workflows/ci.yml/badge.svg)](https://github.com/rajivdatta/mcp-sql-multi/actions/workflows/ci.yml)
+
 One MCP server that fronts **several SQL Server / Azure SQL / Synapse databases**
 at once. Each tool takes a `database` argument naming a target declared in
 `connections.json`; call `list_databases` first to see what's available.
