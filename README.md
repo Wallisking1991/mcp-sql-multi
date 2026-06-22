@@ -1,8 +1,8 @@
 # mcp-sql-multi
 
-One MCP server that fronts **several SQL Server / Azure SQL / Synapse databases**.
-Each tool takes a `database` argument naming a target declared in
-[`connections.json`](connections.json); call `list_databases` first to see them.
+One MCP server that fronts **several SQL Server / Azure SQL / Synapse databases**
+at once. Each tool takes a `database` argument naming a target declared in
+`connections.json`; call `list_databases` first to see what's available.
 
 ## Tools
 
@@ -13,44 +13,137 @@ Each tool takes a `database` argument naming a target declared in
 | `describe_table` | Columns, types, lengths, nullability for a table. |
 | `run_query` | Run a query, return up to 1000 rows as JSON (writes blocked on read-only targets). |
 
-## Configure targets
+## Prerequisites
 
-Copy the example and edit it with your own databases:
+- **Python 3.10+**
+- **Microsoft ODBC Driver 18 for SQL Server** — install from
+  https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server
+  (the connection strings use `DRIVER={ODBC Driver 18 for SQL Server}`).
+- Network access / firewall allowance to each database server.
+
+---
+
+## Setup (step by step)
+
+### 1. Install
+
+```powershell
+git clone https://github.com/rajivdatta/mcp-sql-multi.git
+cd mcp-sql-multi
+python -m venv .venv
+.venv\Scripts\activate          # Windows  (source .venv/bin/activate on macOS/Linux)
+pip install -r requirements.txt
+```
+
+### 2. Define your databases (`connections.json`)
+
+Copy the example and edit it:
 
 ```powershell
 copy connections.example.json connections.json
 ```
 
-`connections.json` is git-ignored (it holds your server names/logins). Passwords
-are **not** stored there — each SQL-auth target names an env var via
-`password_env`, supplied through `.env` (git-ignored) or the MCP host config.
+`connections.json` is git-ignored (it holds your server names and logins).
+Each top-level key is a target name you'll pass to the tools. Example:
 
-Supported `auth` values:
-- `sql` - SQL login (`user` + `password_env`)
-- `aad-integrated` - Azure AD using your signed-in Windows/Entra identity (no secret)
-- `aad-interactive` - Azure AD with a browser sign-in popup
-- `aad-service-principal` - Azure AD app (`client_id` + `client_secret_env`)
+```jsonc
+{
+  "dev": {
+    "server": "your-dev.database.windows.net",  // host
+    "port": 1433,
+    "database": "YourDevDb",
+    "auth": "sql",                               // see auth modes below
+    "user": "your_login",
+    "password_env": "DEV_PASSWORD",              // env var holding the password
+    "trust_cert": true,
+    "readonly": false
+  },
+  "prod": {
+    "server": "your-prod.database.windows.net",
+    "port": 1433,
+    "database": "YourProdDb",
+    "auth": "aad-integrated",                    // your Windows/Entra identity, no secret
+    "trust_cert": false,
+    "readonly": true
+  }
+}
+```
 
-Mark trusted-network or service targets `"readonly": true` to block write/DDL.
+#### Per-target field reference
 
-## Run / test standalone
+| Field | Required | Notes |
+| --- | --- | --- |
+| `server` | yes | Hostname (e.g. `mysrv.database.windows.net`). |
+| `port` | optional | Defaults to `1433`. |
+| `database` | yes | Database/pool name. |
+| `auth` | yes | One of the auth modes below. |
+| `user` | for `sql` | SQL login name. |
+| `password_env` | for `sql` | **Name of an env var** holding the password (never the password itself). |
+| `client_id` / `client_secret_env` | for `aad-service-principal` | App id + env var holding its secret. |
+| `trust_cert` | optional | `true` adds `TrustServerCertificate=yes` (use for self-signed/dev). Azure SQL: `false`. |
+| `readonly` | optional | `true` blocks write/DDL statements on that target. Defaults to read-only-safe. |
+
+#### Auth modes (`auth`)
+
+| Value | Use | Needs |
+| --- | --- | --- |
+| `sql` | SQL login | `user` + `password_env` |
+| `aad-integrated` | Azure AD via your signed-in Windows/Entra identity (silent SSO) | nothing — no secret stored |
+| `aad-interactive` | Azure AD with a browser sign-in popup (first query) | nothing |
+| `aad-service-principal` | Azure AD app/service principal | `client_id` + `client_secret_env` |
+
+Tip: mark prod or shared targets `"readonly": true`.
+
+### 3. Supply passwords (`.env`)
+
+Only needed for `sql` targets. Copy `.env.example` to `.env` and set each
+variable you referenced via `password_env`:
+
+```
+DEV_PASSWORD=your-dev-sql-password
+```
+
+`.env` is git-ignored. `aad-integrated` / `aad-interactive` targets need no
+secret here.
+
+### 4. Test a connection standalone
 
 ```powershell
 .venv\Scripts\activate
-python -c "import db; print(db.list_targets())"
-python -c "import server; print(server.list_tables('dev','dbo'))"
+python -c "import db; print(db.list_targets())"               # config loads, targets listed
+python -c "import server; print(server.list_tables('dev','dbo'))"   # real query against 'dev'
 ```
 
-## Register with an MCP host
+`aad-interactive` targets will pop a browser sign-in on the first query.
 
-See [`examples/mcp.json`](examples/mcp.json). Point `command` at
-`.venv\Scripts\python.exe` and `args` at `server.py`.
+### 5. Register with your MCP host
+
+See [`examples/mcp.json`](examples/mcp.json) — point `command` at the venv's
+Python and `args` at `server.py`. Passwords can live in `.env` (recommended) or
+in the host's `env` block:
+
+```json
+{
+  "mcpServers": {
+    "sql-multi": {
+      "command": "C:\\path\\to\\mcp-sql-multi\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\mcp-sql-multi\\server.py"],
+      "env": { "DEV_PASSWORD": "set-here-or-in-.env" }
+    }
+  }
+}
+```
+
+Restart your MCP client, then try: *"using sql-multi, list databases"* →
+*"list tables in dev"*.
 
 ## Safety
 
 - Read-only targets refuse write/DDL statements (regex guard).
-- Results capped at 1000 rows; 60s query timeout.
-- `aad-interactive` targets trigger a browser sign-in on first query.
+- Results capped at 1000 rows; 60-second query timeout.
+- Connections use `Encrypt=yes`; set `trust_cert` only where appropriate.
+- `connections.json` and `.env` are git-ignored, so server names, logins, and
+  passwords are never committed.
 
 ## License
 
