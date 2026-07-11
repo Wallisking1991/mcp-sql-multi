@@ -13,7 +13,7 @@
     "server": "your-prod-server.database.windows.net",
     "port": 1433,
     "database": "YourProdDatabase",
-    "auth": "aad-integrated",
+    "auth": "aad-broker",
     "trust_cert": false,
     "readonly": true
   },
@@ -21,7 +21,7 @@
     "server": "your-workspace.sql.azuresynapse.net",
     "port": 1433,
     "database": "YourDedicatedPool",
-    "auth": "aad-interactive",
+    "auth": "aad-broker",
     "trust_cert": false,
     "readonly": true
   }

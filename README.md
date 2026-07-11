@@ -64,7 +64,7 @@ Each top-level key is a target name you'll pass to the tools. Example:
     "server": "your-prod.database.windows.net",
     "port": 1433,
     "database": "YourProdDb",
-    "auth": "aad-integrated",                    // your Windows/Entra identity, no secret
+    "auth": "aad-broker",                        // Windows WAM broker, silent after first sign-in, no secret
     "trust_cert": false,
     "readonly": true
   }
@@ -90,8 +90,9 @@ Each top-level key is a target name you'll pass to the tools. Example:
 | Value | Use | Needs |
 | --- | --- | --- |
 | `sql` | SQL login | `user` + `password_env` |
+| `aad-broker` | Entra via the Windows WAM broker; signs in once, then silently reuses the OS-cached token on every later start (recommended for prod/Synapse) | nothing — no secret stored; needs `azure-identity` + `azure-identity-broker` |
 | `aad-integrated` | Azure AD via your signed-in Windows/Entra identity (silent SSO) | nothing — no secret stored |
-| `aad-interactive` | Azure AD with a browser sign-in popup (first query) | nothing |
+| `aad-interactive` | Azure AD with a browser sign-in popup (**every new process**) | nothing |
 | `aad-service-principal` | Azure AD app/service principal | `client_id` + `client_secret_env` |
 
 Tip: mark prod or shared targets `"readonly": true`.
@@ -105,8 +106,8 @@ variable you referenced via `password_env`:
 DEV_PASSWORD=your-dev-sql-password
 ```
 
-`.env` is git-ignored. `aad-integrated` / `aad-interactive` targets need no
-secret here.
+`.env` is git-ignored. `aad-broker` / `aad-integrated` / `aad-interactive`
+targets need no secret here.
 
 ### 4. Test a connection standalone
 
@@ -116,7 +117,9 @@ python -c "import db; print(db.list_targets())"               # config loads, ta
 python -c "import server; print(server.list_tables('dev','dbo'))"   # real query against 'dev'
 ```
 
-`aad-interactive` targets will pop a browser sign-in on the first query.
+`aad-broker` targets sign in once via the Windows WAM broker, then connect
+silently on later runs; `aad-interactive` targets pop a browser sign-in on the
+first query of every new process.
 
 ### 5. Register with your MCP host
 
