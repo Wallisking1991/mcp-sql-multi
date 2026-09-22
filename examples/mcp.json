@@ -3,9 +3,8 @@
     "sql-multi": {
       "command": "C:\\path\\to\\mcp-sql-multi\\.venv\\Scripts\\python.exe",
       "args": ["C:\\path\\to\\mcp-sql-multi\\server.py"],
-      "env": {
-        "DEV_PASSWORD": "your-dev-sql-password-or-set-in-.env"
-      }
+      "_comment": "Passwords belong in this folder's .env, NOT here - host config files get shared when troubleshooting.",
+      "env": {}
     }
   }
 }

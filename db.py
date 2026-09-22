@@ -99,14 +99,82 @@ def _connect(cfg: dict) -> pyodbc.Connection:
     return pyodbc.connect(";".join(parts) + ";", autocommit=True)
 
 
+# --- dead-connection handling ---------------------------------------------
+# The pool is long-lived (one MCP server process serves many queries over many
+# hours) while a SQL Server connection is not: Azure SQL drops idle handles,
+# and a handle can also be lost to a failover. pyodbc does not notice until you
+# next use the connection, at which point every call fails with an 08S01
+# "communication link failure" until the process restarts. So probe before
+# handing a pooled handle out, and let callers retry a dropped query once.
+
+_DEAD_SQLSTATES = frozenset({
+    "01002",  # disconnect error
+    "08001",  # client unable to establish connection
+    "08003",  # connection not open
+    "08004",  # server rejected the connection
+    "08007",  # connection failure during transaction
+    "08S01",  # communication link failure
+    "08S02",  # communication link changed
+})
+
+_DEAD_MESSAGES = (
+    "communication link failure",
+    "connection is broken",
+    "connection has been closed",
+    "closed connection",   # pyodbc's own client-side check, carries no SQLSTATE
+    "not connected",
+)
+
+
+def is_connection_dead(exc: BaseException) -> bool:
+    """True if `exc` means the connection is gone rather than the query being bad.
+
+    Timeouts (HYT00/HYT01) are deliberately excluded: a slow query is not a
+    dead connection, and re-running it would only double the wait.
+    """
+    args = getattr(exc, "args", ()) or ()
+    if args and isinstance(args[0], str) and args[0] in _DEAD_SQLSTATES:
+        return True
+    text = str(exc).lower()
+    return any(m in text for m in _DEAD_MESSAGES)
+
+
+def _close_quietly(conn: pyodbc.Connection) -> None:
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+def _is_alive(conn: pyodbc.Connection) -> bool:
+    """A pooled handle can look open locally long after the server dropped it,
+    so only a real round-trip proves it is usable."""
+    try:
+        conn.cursor().execute("SELECT 1").fetchall()
+        return True
+    except Exception:
+        return False
+
+
+def discard_connection(name: str) -> None:
+    """Drop a target's pooled handle so the next get_connection() reconnects."""
+    conn = _POOL.pop(name, None)
+    if conn is not None:
+        _close_quietly(conn)
+
+
 def get_connection(name: str) -> pyodbc.Connection:
-    """Return a live (cached) connection for a named target."""
+    """Return a live (cached) connection for a named target, reconnecting if the
+    pooled one has gone stale."""
     if name not in _CONFIG:
         raise ValueError(f"Unknown database '{name}'. Known targets: {list(_CONFIG)}")
     conn = _POOL.get(name)
-    if conn is None:
-        conn = _connect(_CONFIG[name])
-        _POOL[name] = conn
+    if conn is not None:
+        if _is_alive(conn):
+            return conn
+        discard_connection(name)
+    conn = _connect(_CONFIG[name])
+    _POOL[name] = conn
     return conn
 
 

@@ -124,8 +124,9 @@ first query of every new process.
 ### 5. Register with your MCP host
 
 See [`examples/mcp.json`](examples/mcp.json) — point `command` at the venv's
-Python and `args` at `server.py`. Passwords can live in `.env` (recommended) or
-in the host's `env` block:
+Python and `args` at `server.py`. Keep passwords in this folder's `.env`, **not**
+in the host's `env` block: host config files are routinely pasted into issues and
+chat threads when troubleshooting, and a secret in one leaks with it.
 
 ```json
 {
@@ -133,7 +134,7 @@ in the host's `env` block:
     "sql-multi": {
       "command": "C:\\path\\to\\mcp-sql-multi\\.venv\\Scripts\\python.exe",
       "args": ["C:\\path\\to\\mcp-sql-multi\\server.py"],
-      "env": { "DEV_PASSWORD": "set-here-or-in-.env" }
+      "env": {}
     }
   }
 }
@@ -152,7 +153,7 @@ Restart your MCP client, then try: *"using sql-multi, list databases"* →
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
 
 Add this server under `mcpServers`, using **absolute paths** to the venv's
-Python and `server.py` (passwords can stay in `.env` instead of `env`):
+Python and `server.py` (passwords stay in `.env`, never in `env`):
 
 ```json
 {
@@ -160,7 +161,7 @@ Python and `server.py` (passwords can stay in `.env` instead of `env`):
     "sql-multi": {
       "command": "C:\\path\\to\\mcp-sql-multi\\.venv\\Scripts\\python.exe",
       "args": ["C:\\path\\to\\mcp-sql-multi\\server.py"],
-      "env": { "DEV_PASSWORD": "set-here-or-in-.env" }
+      "env": {}
     }
   }
 }
@@ -173,9 +174,29 @@ appear in the tools (🔌) menu of a new chat.
 
 ## Safety
 
-- Read-only targets refuse write/DDL statements (regex guard).
-- Results capped at 1000 rows; 60-second query timeout.
-- Connections use `Encrypt=yes`; set `trust_cert` only where appropriate.
+**The `readonly` flag is a typo-catcher, not the security boundary.** The real
+boundary is the permission set of the login behind each target. A keyword
+blocklist alone is bypassable — `SELECT ... INTO t` creates a table without using
+a blocked keyword, and T-SQL lets a stored procedure be invoked as the first
+statement of a batch with no `EXEC` at all. So:
+
+- **Back every read-only target with a read-only principal** (`db_datareader`, or
+  an explicit `CONNECT` + `SELECT` grant and nothing more). If the login can
+  write, the target can be written to eventually, whatever this server does.
+- In-server enforcement on read-only targets is two layers, applied after
+  comments are stripped and string literals are blanked (so a keyword appearing
+  in *data* no longer causes a false refusal):
+  1. a blocklist of mutating/escalating/locking constructs — including `INTO`,
+     `sp_*`/`xp_*`, `OPENROWSET`, `WAITFOR` and the lock hints; and
+  2. an allowlist requiring **every** statement to open with `SELECT`, `WITH`,
+     `DECLARE`, `SET` or `PRINT`, so unanticipated syntax is refused by default
+     rather than permitted by omission.
+- Results capped at 1000 rows, and a truncated result is **labelled** as such —
+  do not total or summarise a result carrying that warning.
+- 60-second query timeout.
+- Connections use `Encrypt=yes`. Leave `trust_cert` at `false` for Azure SQL
+  (it presents a valid certificate); `true` skips certificate validation and
+  should be reserved for genuinely self-signed dev servers.
 - `connections.json` and `.env` are git-ignored, so server names, logins, and
   passwords are never committed.
 
