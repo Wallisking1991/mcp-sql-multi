@@ -8,3 +8,11 @@ __pycache__/
 # Secrets / private infra - NEVER commit
 .env
 connections.json
+
+# Local checks, build outputs and disposable environments
+/.pytest_cache/
+/.mypy_cache/
+/.ruff_cache/
+/.coverage
+/local/
+/dist/
