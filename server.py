@@ -5,6 +5,7 @@ Use `list_databases` first to discover the available targets.
 
 Run standalone:  python server.py
 """
+
 from __future__ import annotations
 
 import json
@@ -16,8 +17,8 @@ import db
 
 mcp = FastMCP("mcp-sql-multi")
 
-MAX_ROWS = 1000        # cap rows returned to the client
-QUERY_TIMEOUT = 60     # seconds
+MAX_ROWS = 1000  # cap rows returned to the client
+QUERY_TIMEOUT = 60  # seconds
 
 # --- read-only enforcement -------------------------------------------------
 # This is a typo-catcher, NOT the security boundary. The real boundary is the
@@ -61,8 +62,10 @@ def _readonly_violation(sql: str) -> str | None:
     for stmt in scrubbed.split(";"):
         stmt = stmt.strip()
         if stmt and not READ_START_RE.match(stmt):
-            return (f"a statement does not begin with a read keyword "
-                    f"(SELECT/WITH/DECLARE/SET/PRINT): '{stmt[:60]}'")
+            return (
+                f"a statement does not begin with a read keyword "
+                f"(SELECT/WITH/DECLARE/SET/PRINT): '{stmt[:60]}'"
+            )
     return None
 
 
@@ -150,7 +153,7 @@ def _execute(database: str, sql: str, params: list | None = None) -> str:
     if cur.description is None:
         return f"OK ({cur.rowcount} rows affected)."
     cols = [d[0] for d in cur.description]
-    rows = [dict(zip(cols, row)) for row in cur.fetchmany(MAX_ROWS)]
+    rows = [dict(zip(cols, row, strict=False)) for row in cur.fetchmany(MAX_ROWS)]
     # Silent truncation invites wrong conclusions (a total computed from a
     # clipped result is simply wrong), so say so explicitly.
     truncated = len(rows) == MAX_ROWS and cur.fetchone() is not None

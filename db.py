@@ -13,6 +13,7 @@ Supported `auth` values:
   aad-integrated         - Azure AD, Windows single sign-on
   aad-service-principal  - Azure AD app (client id + secret env var)
 """
+
 from __future__ import annotations
 
 import json
@@ -37,14 +38,19 @@ _BROKER_CRED = None  # cached azure-identity credential (holds the WAM cache)
 
 
 def _base_conn_str(cfg: dict) -> str:
-    return ";".join([
-        f"DRIVER={{{DRIVER}}}",
-        f"SERVER={cfg['server']},{cfg.get('port', 1433)}",
-        f"DATABASE={cfg['database']}",
-        "Encrypt=yes",
-        f"TrustServerCertificate={'yes' if cfg.get('trust_cert') else 'no'}",
-        "Connection Timeout=30",
-    ]) + ";"
+    return (
+        ";".join(
+            [
+                f"DRIVER={{{DRIVER}}}",
+                f"SERVER={cfg['server']},{cfg.get('port', 1433)}",
+                f"DATABASE={cfg['database']}",
+                "Encrypt=yes",
+                f"TrustServerCertificate={'yes' if cfg.get('trust_cert') else 'no'}",
+                "Connection Timeout=30",
+            ]
+        )
+        + ";"
+    )
 
 
 def _broker_credential(cfg: dict):
@@ -53,7 +59,9 @@ def _broker_credential(cfg: dict):
     global _BROKER_CRED
     if _BROKER_CRED is None:
         import ctypes
+
         from azure.identity.broker import InteractiveBrowserBrokerCredential
+
         try:
             handle = ctypes.windll.kernel32.GetConsoleWindow()
         except Exception:
@@ -107,21 +115,23 @@ def _connect(cfg: dict) -> pyodbc.Connection:
 # "communication link failure" until the process restarts. So probe before
 # handing a pooled handle out, and let callers retry a dropped query once.
 
-_DEAD_SQLSTATES = frozenset({
-    "01002",  # disconnect error
-    "08001",  # client unable to establish connection
-    "08003",  # connection not open
-    "08004",  # server rejected the connection
-    "08007",  # connection failure during transaction
-    "08S01",  # communication link failure
-    "08S02",  # communication link changed
-})
+_DEAD_SQLSTATES = frozenset(
+    {
+        "01002",  # disconnect error
+        "08001",  # client unable to establish connection
+        "08003",  # connection not open
+        "08004",  # server rejected the connection
+        "08007",  # connection failure during transaction
+        "08S01",  # communication link failure
+        "08S02",  # communication link changed
+    }
+)
 
 _DEAD_MESSAGES = (
     "communication link failure",
     "connection is broken",
     "connection has been closed",
-    "closed connection",   # pyodbc's own client-side check, carries no SQLSTATE
+    "closed connection",  # pyodbc's own client-side check, carries no SQLSTATE
     "not connected",
 )
 
