@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+git diff --quiet -- scripts/check.py .githooks || {
+  echo "Stage changes to the checker and hooks before committing." >&2
+  exit 1
+}
+exec .venv/Scripts/python.exe -I -B scripts/check.py staged

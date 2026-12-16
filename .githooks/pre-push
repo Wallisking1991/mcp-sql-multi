@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+git diff --quiet HEAD -- scripts/check.py .githooks || {
+  echo "Use the committed checker and hooks for push validation." >&2
+  exit 1
+}
+exec .venv/Scripts/python.exe -I -B scripts/check.py push "$2"
