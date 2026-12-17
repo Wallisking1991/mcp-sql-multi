@@ -4,6 +4,8 @@ One MCP server that fronts **several SQL Server / Azure SQL / Synapse databases*
 at once. Call `list_databases` without arguments first. Pass a name from
 `connections.json` to the other tools as `database`.
 
+[中文接入和操作指南](GUIDE.zh-CN.md)
+
 This [personal fork](https://github.com/Wallisking1991/mcp-sql-multi) uses local
 checks and builds. See [Development and delivery](#development-and-delivery).
 The original project is [rajivdatta/mcp-sql-multi](https://github.com/rajivdatta/mcp-sql-multi).
@@ -15,7 +17,43 @@ The original project is [rajivdatta/mcp-sql-multi](https://github.com/rajivdatta
 | `list_databases` | List configured targets (name, server, database, auth, read-only). |
 | `list_tables` | List base tables in a target (optional schema filter). |
 | `describe_table` | Columns, types, lengths, nullability for a table. |
-| `run_query` | Return up to 1000 rows as JSON text. Truncation prepends a warning. Errors, refusals and affected row counts are text. |
+| `run_query` | Execute one SQL batch. Writable aliases use one managed transaction. |
+| `inspect_database` | Choose `health`, `indexes`, `missing_indexes`, `requests` or `expensive_queries`. |
+| `compare_schema` | Compare visible table/view columns across `database` and `other`, optionally filtered by schema. |
+| `update_rows` | Preview a configured update by exact keys, then request confirmation and verify the result. |
+| `create_database` | Create an empty SQL Server database after confirmation and check that it is ONLINE. |
+| `start_maintenance` | Submit a confirmed `backup`, `verify` or `restore_copy` job on an enabled SQL Server target. |
+| `maintenance_status` | Poll a job by alias and `job_id` in the same server process. |
+
+### Execution and compatibility
+
+Each call opens a separate connection, checks the catalog against the configured database
+name (match casing exactly), disposes of the cursor and closes the connection. Session
+settings, temporary tables and transactions do not carry over. A connection drop on a
+read-only query can trigger one retry. A writable batch is never automatically replayed.
+
+Use one call per unit of work. On writable targets, `run_query` turns autocommit off,
+sets `XACT_ABORT ON`, processes all ODBC results, and only then commits. Errors before
+commit trigger rollback. Use the alias to select the catalog. Omit `USE`, `GO`, explicit
+transactions and `SET IMPLICIT_TRANSACTIONS`. Transaction control inside dynamic SQL
+or stored procedures and nontransactional external effects cannot be managed reliably.
+Commands that require autocommit need a dedicated tool. For a lost commit acknowledgement,
+unconfirmed rollback, cancellation or transport timeout, reconcile against SQL Server
+before retrying. An observed cancellation before commit requests rollback. It cannot undo
+a commit already in progress.
+
+Failures and refusals set the MCP tool error flag. Clients upgrading from the original
+four-tool version must handle `isError`. One result set retains the JSON array, with a
+warning prefix on overflow. A single update retains its affected-row message. Mixed
+results are JSON text with an ordered `results` array. Entries contain either
+`rows_affected` or `rows` and `truncated`. All result sets share the 1000-row budget.
+Use explicit unique column aliases. Missing names become `column_1`, etc., and duplicates
+receive collision-free numeric suffixes. The return budget does not limit rows modified.
+
+DMVs require suitable SQL permissions and reflect cache history. Index hints are advisory.
+Schema comparison covers visible columns, type attributes, defaults and nullability.
+It rejects more than 50,000 columns per side and reports the first 1000 differences with
+`total` and `truncated`. Filter by schema for a smaller comparison.
 
 ## Prerequisites
 
@@ -50,7 +88,7 @@ Keep the previous directory until the replacement passes its smoke check.
 
 ### 2. Define your databases (`connections.json`)
 
-Copy the example and edit it:
+Copy the example, remove unused targets, and edit the remainder.
 
 ```powershell
 copy connections.example.json connections.json
@@ -95,6 +133,116 @@ Each top-level key is a target name you'll pass to the tools. Example:
 | `client_id` / `client_secret_env` | for `aad-service-principal` | App id + env var holding its secret. |
 | `trust_cert` | optional | `true` adds `TrustServerCertificate=yes` (use for self-signed/dev). Azure SQL: `false`. |
 | `readonly` | optional | `true` blocks write/DDL statements on that target. Defaults to read-only-safe. |
+| `sql_mode` | writable only | `direct` (default), `confirm` (every raw SQL batch), or `tools_only` (disable raw SQL). |
+| `updates` | writable only | Named update rules. See the `actions` example and the workflow below. |
+| `create_database` | writable only | Enable with `{}` for server defaults or set `data_dir`. Disabled when absent. |
+| `maintenance` | writable only | Server-side backup and optional restore directories. Disabled when absent. |
+| `tenant_id` | `aad-broker` only | Optional Entra tenant. Other authentication modes reject this field at startup. |
+
+Startup validates fields, booleans, ports, required auth settings, duplicate keys and
+operation policies. An environment variable is checked when that target connects.
+Restart the MCP server after changing the registry or credentials.
+
+### Controlled changes and audit
+
+Choose `tools_only` to limit an alias to dedicated operations. `direct` and `confirm`
+also expose raw SQL, so the bounds in `updates` apply only to `update_rows`. Ensure an
+agent that should only perform named changes has no other unrestricted login for that
+database. The existing `readonly` guard and underlying SQL permissions still apply.
+
+1. Configure an action with `schema`, `table`, a single unique integer or string `key`,
+   allowed `columns` and `max_rows` (1–100). Use a unique indexed key and simple scalar values.
+2. Call `update_rows` with the alias, action, key list and a map of new values. A preview
+   returns `before`, `values` and `preview_id`. No write or lock is held over the prompt.
+3. Repeat with the same arguments and `preview_id`. The host must confirm this exact change.
+   The tool rechecks the configured columns under update and range locks, binds values as
+   parameters, checks the affected count and reads back the new values before commit.
+   Missing or changed rows, conversion mismatches and unexpected counts abort the operation.
+
+Use a visible base table and the exact column names. The tool checks table metadata
+at preview and again under lock. It refuses enabled UPDATE triggers and foreign key
+actions that could modify additional rows. Changing a column of a unique key requires
+database `VIEW DEFINITION` to check referencing tables. This check also covers computed
+unique keys. The tool compares the keys returned by [OUTPUT](https://learn.microsoft.com/en-us/sql/t-sql/queries/output-clause-transact-sql?view=sql-server-ver17)
+with the approved set and verifies every configured column before commit.
+
+For exact numeric columns, use a JSON number or a decimal string. Prefer a string such
+as `"12345678901234567890.12"` when the client may lose precision. Use ISO dates
+(`"2026-12-18"`), local times or timestamps without offsets. Fractional seconds must
+fit the target scale and Python's six-digit precision. Invalid dates and inexact decimal
+values are refused. A mismatch on read-back rolls back the update.
+
+#### Approval and audit
+
+Use a trusted host that presents the entire proposal to the operator. In the MCP
+confirmation form, check `value` and supply `approver` with an operator ID to approve.
+Use 1–128 letters, digits, underscores, dots, @, plus signs, backslashes or hyphens.
+A missing ID, declined form or unsupported confirmation prevents execution. Clients
+that previously returned only a boolean need to support both fields. The operator ID
+is a client declaration. Authenticating the operator is the host's responsibility.
+The tool has no approval argument. Modern clients use a single-use challenge valid for
+five minutes. The client sees the submitted SQL or proposed data. Avoid sensitive literals.
+
+The process needs write access to `local/sql-audit/` next to the scripts. Protect and
+rotate these daily UTC JSONL files. If the start record cannot be written, the tool
+stops before execution. A failed completion log is reported on stderr.
+
+- Each request has an `id`, tool, alias, argument digest and status. The server links
+  confirmation rounds with `approval_id` and records the client-declared `approver`
+  separately from SQL database users (`principals`) and original logins (`logins`) by
+  alias. This includes both sides of schema comparisons and the maintenance connection.
+- Match `kind=request` to `transaction`, `autocommit` or `maintenance` by `id`.
+  The worker records its outcome even after the request is cancelled. A cancelled
+  request can still have a committed transaction. Reconcile unknown or missing
+  outcomes on the server before retrying.
+- Logs include available row counts and maintenance `job_id`. SQL, data values, result
+  rows, backup IDs, destination names, file paths and error text are omitted.
+
+### Creating a database
+
+Add `"create_database": {}` to a writable alias for SQL Server defaults. Alternatively,
+use `"create_database": {"data_dir": "D:\\SQLData"}` to place both files under an
+existing directory accessible to SQL Server. The service generates unique filenames
+in that directory. Keep this setting absent on aliases that should not create databases.
+
+Call `create_database` with `{"database":"admin","name":"Reporting_Stage"}`, replacing
+`admin` with the enabled alias. The login needs permission to create a database.
+Names must start with an ASCII letter and contain 1–64 ASCII letters, digits or
+underscores. The tool requests confirmation even in `direct` mode, refuses existing
+names, runs [CREATE DATABASE](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-database-transact-sql?view=sql-server-ver17)
+on a separate autocommit connection and checks for `ONLINE`. It never retries a creation.
+If confirmation of the outcome is lost, inspect the server. To open the new database
+through MCP, configure its alias and restart the process.
+
+### Optional SQL Server maintenance
+
+Add this field to a writable alias only after provisioning directories on the SQL Server
+machine. Omit `restore_dir` to disable copy restores.
+
+```json
+{
+  "maintenance": {
+    "backup_dir": "D:\\SQLBackups",
+    "restore_dir": "D:\\SQLRestore",
+    "timeout_seconds": 3600
+  }
+}
+```
+
+All jobs require confirmation. Keep the SQL Server service account's directories private
+and restrict backup creation and modification to trusted operators. The SQL login needs
+the corresponding SQL permissions, including verification. Call `start_maintenance` with
+`operation="backup"`. It writes a new `mcp_<backup_id>.bak` using COPY_ONLY and CHECKSUM
+and runs RESTORE VERIFYONLY. Use the returned ID for `verify` or for `restore_copy` with
+a new `restore_as` database name. Restore supports ordinary data/log files, uses MOVE to
+generate new paths, and checks that the copy is ONLINE. It never requests REPLACE.
+Verification does not substitute for a signed-off recovery drill or a data consistency check.
+
+Poll `maintenance_status` with `database` and `job_id` until `succeeded`, `failed` or `unknown`.
+Only two jobs can run per process, one per alias. The timeout is in seconds per statement
+(1–86400, default 3600). History is limited to 100 jobs and is lost on process exit.
+On failure or disconnect, inspect the reported phase and actual server state before retrying.
+The tools never delete backups, partially created files or restored databases.
 
 #### Auth modes (`auth`)
 
@@ -103,7 +251,7 @@ Each top-level key is a target name you'll pass to the tools. Example:
 | `sql` | SQL login | `user` + `password_env` |
 | `aad-broker` | Entra via the Windows WAM broker; signs in once, then silently reuses the OS-cached token on every later start (recommended for prod/Synapse) | nothing — no secret stored; needs `azure-identity` + `azure-identity-broker` |
 | `aad-integrated` | Azure AD via your signed-in Windows/Entra identity (silent SSO) | nothing — no secret stored |
-| `aad-interactive` | Azure AD with a browser sign-in popup (**every new process**) | nothing |
+| `aad-interactive` | Microsoft Entra interactive authentication, which can prompt on each connection | nothing |
 | `aad-service-principal` | Azure AD app/service principal | `client_id` + `client_secret_env` |
 
 Tip: mark prod or shared targets `"readonly": true`.
@@ -136,9 +284,8 @@ manual startup check. Calling `list_tables`, `describe_table` or an accepted
 `run_query` actually connects to the selected target. Use the isolated tests
 below for development.
 
-`aad-broker` targets sign in once via the Windows WAM broker, then connect
-silently on later runs; `aad-interactive` targets pop a browser sign-in on the
-first query of every new process.
+`aad-broker` can reuse the Windows WAM token. Each call opens a new connection,
+so `aad-interactive` can prompt for sign-in repeatedly.
 
 ### 5. Register with your MCP host
 
@@ -226,11 +373,14 @@ x64 CPython 3.15 environment. The local reference toolchain is Python 3.15.3,
 pip 26.3.1, Git for Windows 2.56.1, ODBC Driver 18.7 and SQL Server 2025 LocalDB
 (`SqlLocalDB.exe` on PATH). No application credentials are needed to run tests.
 
-- `server.py` registers the tools. `db.py` loads the connection registry and manages connections.
+- `server.py` registers the tools. `db.py` validates the registry and owns connections and transactions.
+  `activity.py` handles confirmation and audit. `changes.py`, `reports.py` and `maintenance.py`
+  implement the dedicated tools. Tests and packaging share the runtime file list in `scripts/check.py`.
 - `tests/unit` uses simulated ODBC and identity providers. `tests/integration`
   launches a separate MCP process. A test adapter connects to a unique private
-  LocalDB instance using Windows authentication. It creates and drops a fixture
-  database, stops and deletes the instance and checks the remaining logs.
+  LocalDB instance using Windows authentication. It creates fixture databases, checks
+  rollback, concurrency, approvals, update limits, audit records, database creation, backup and recovery,
+  drops the databases, stops and deletes the instance and checks the remaining logs.
   Live Entra, Azure SQL and Synapse sign-ins need a separate environment.
 - `scripts/` and `.githooks/` are development tools. `local/` holds disposable
   wheels, caches and validation evidence. `dist/` holds versioned build results.

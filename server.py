@@ -10,12 +10,34 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import closing
 
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
+from fastmcp.exceptions import ToolError
+from mcp_types import InputRequiredResult
 
+import activity
+import changes
 import db
+import maintenance
+import reports
 
-mcp = FastMCP("mcp-sql-multi")
+mcp = FastMCP("mcp-sql-multi", middleware=[activity.Audit()])
+mcp.tool(changes.update_rows)
+mcp.tool(reports.compare_schema)
+mcp.tool(maintenance.create_database)
+mcp.tool(maintenance.start_maintenance)
+mcp.tool(maintenance.maintenance_status)
+
+
+@mcp.tool()
+def inspect_database(database: str, report: reports.Report = "health") -> str:
+    """Read health, index usage, missing-index hints, active requests or cached CPU stats.
+
+    DMV results depend on SQL permissions and cache history. No schema changes are made.
+    """
+    return _run(database, reports.QUERIES[report])
+
 
 MAX_ROWS = 1000  # cap rows returned to the client
 QUERY_TIMEOUT = 60  # seconds
@@ -47,6 +69,17 @@ WRITE_RE = re.compile(
 # Layer 2 - on a read-only target every statement must OPEN with a read verb,
 # so anything unanticipated is refused rather than allowed by omission.
 READ_START_RE = re.compile(r"^(SELECT|WITH|DECLARE|SET|PRINT)\b", re.IGNORECASE)
+
+# An accidental USE or COMMIT conflicts with per-call transaction ownership.
+# Ignore lexical occurrences in quoted data, identifiers and comments.
+_QUOTED = re.compile(
+    r"""'(?:''|[^'])*'|"(?:""|[^"])*"|\[(?:\]\]|[^\]])*\]|--[^\n]*|/\*.*?\*/""", re.S
+)
+_CONTROL = re.compile(
+    r"\b(?:USE|COMMIT|ROLLBACK|SET\s+IMPLICIT_TRANSACTIONS|"
+    r"BEGIN\s+(?:DISTRIBUTED\s+)?TRAN(?:SACTION)?)\b",
+    re.I,
+)
 
 
 def _readonly_violation(sql: str) -> str | None:
@@ -103,62 +136,94 @@ def describe_table(database: str, schema: str, table: str) -> str:
 
 
 @mcp.tool()
-def run_query(database: str, sql: str) -> str:
-    """Run a SQL query against a named database and return up to 1000 rows as JSON.
+async def run_query(database: str, sql: str, ctx: Context) -> str | InputRequiredResult:
+    """Execute one batch on an alias. Up to 1000 rows total, ordered results.
 
-    On targets flagged read-only, anything other than a plain read is refused.
+    Writable aliases use one managed transaction. Do not send USE, GO or transaction control.
+    Some aliases require client confirmation or only allow dedicated tools.
     """
     if db.is_readonly(database):
         reason = _readonly_violation(sql)
         if reason:
-            return (
+            raise ToolError(
                 f"Refused: target '{database}' is read-only and this query is not "
                 f"a plain read - {reason}."
             )
-    return _run(database, sql)
-
-
-def _is_replayable(database: str, sql: str) -> bool:
-    """Whether re-running `sql` is safe after a dropped connection.
-
-    Only if it cannot have written anything: with autocommit on, a write whose
-    commit succeeded but whose acknowledgement was lost to the drop would be
-    applied a second time on retry. Reads carry no such hazard.
-    """
-    return db.is_readonly(database) or _readonly_violation(sql) is None
+    else:
+        cfg = db.target(database)
+        mode = cfg.get("sql_mode", "direct")
+        if mode == "tools_only":
+            raise ToolError("Refused: this target only allows dedicated tools.")
+        statements = _QUOTED.sub(" ", sql)
+        if re.match(r"\s*CREATE\s+DATABASE\b", statements, re.I):
+            raise ToolError("Refused: use the dedicated create_database tool for this operation.")
+        if _CONTROL.search(statements):
+            raise ToolError(
+                "Database selection and transactions are managed per call. Use the target alias."
+            )
+        if mode == "confirm":
+            pending = await activity.confirm(ctx, database, cfg, "SQL batch\n" + sql)
+            if pending is not None:
+                return pending
+    return await db.run_in_thread(_run, database, sql)
 
 
 def _run(database: str, sql: str, params: list | None = None) -> str:
-    try:
-        return _execute(database, sql, params)
-    except Exception as exc:  # surface DB errors to the client as text
-        # get_connection() probes before handing a handle over, but the
-        # connection can still die between that probe and this query, or
-        # mid-query. Retry once on a drop - never on a timeout, and never on a
-        # statement that may already have committed.
-        if db.is_connection_dead(exc) and _is_replayable(database, sql):
-            db.discard_connection(database)
-            try:
-                return _execute(database, sql, params)
-            except Exception as retry_exc:
-                return f"Error against '{database}' (after reconnect): {retry_exc}"
-        return f"Error against '{database}': {exc}"
+    readonly = db.is_readonly(database)
+    for attempt in range(2):
+        try:
+            with db.session(database, transaction=not readonly, timeout=QUERY_TIMEOUT) as conn:
+                with closing(conn.cursor()) as cur:
+                    cur.execute(sql, params or [])
+                    return _results(cur)
+        except Exception as exc:
+            # Never infer that replaying arbitrary SQL on a writer is safe.
+            if readonly and not attempt and db.is_connection_dead(exc):
+                continue
+            retry = " (after reconnect)" if attempt else ""
+            raise ToolError(f"Error against '{database}'{retry}: {exc}") from exc
+    raise AssertionError("Unreachable")
 
 
-def _execute(database: str, sql: str, params: list | None = None) -> str:
-    conn = db.get_connection(database)
-    conn.timeout = QUERY_TIMEOUT
-    cur = conn.cursor()
-    cur.execute(sql, params or [])
-    if cur.description is None:
-        return f"OK ({cur.rowcount} rows affected)."
-    cols = [d[0] for d in cur.description]
-    rows = [dict(zip(cols, row, strict=False)) for row in cur.fetchmany(MAX_ROWS)]
-    # Silent truncation invites wrong conclusions (a total computed from a
-    # clipped result is simply wrong), so say so explicitly.
-    truncated = len(rows) == MAX_ROWS and cur.fetchone() is not None
-    payload = json.dumps(rows, indent=2, default=str)
-    if truncated:
+def _columns(description) -> list[str]:
+    names = [d[0] or f"column_{i}" for i, d in enumerate(description, 1)]
+    reserved, used = set(names), set()
+    for i, name in enumerate(names):
+        if name in used:
+            suffix = 2
+            while f"{name}_{suffix}" in reserved or f"{name}_{suffix}" in used:
+                suffix += 1
+            names[i] = f"{name}_{suffix}"
+        used.add(names[i])
+    return names
+
+
+def _results(cur) -> str:
+    """Consume all results BEFORE commit, including deferred ODBC errors."""
+    parts: list[dict] = []
+    remaining = MAX_ROWS
+    while True:
+        if cur.description is None:
+            if cur.rowcount >= 0:
+                parts.append({"rows_affected": cur.rowcount})
+        else:
+            cols = _columns(cur.description)
+            batch = cur.fetchmany(remaining + 1)
+            rows = [dict(zip(cols, row, strict=True)) for row in batch[:remaining]]
+            parts.append({"rows": rows, "truncated": len(batch) > remaining})
+            remaining -= len(rows)
+        if not cur.nextset():
+            break
+    if not parts:
+        return "OK (row count unavailable)."
+    activity.record(row_counts=[part["rows_affected"] for part in parts if "rows_affected" in part])
+    if len(parts) > 1:
+        return json.dumps({"results": parts}, indent=2, default=str)
+    part = parts[0]
+    if "rows_affected" in part:
+        return f"OK ({part['rows_affected']} rows affected)."
+    payload = json.dumps(part["rows"], indent=2, default=str)
+    if part["truncated"]:
         return (
             f"WARNING: truncated at {MAX_ROWS} rows - MORE ROWS EXIST. Do not "
             "total or summarise this result; re-run with GROUP BY, an "

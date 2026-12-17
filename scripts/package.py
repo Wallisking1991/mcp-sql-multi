@@ -24,7 +24,15 @@ from check import (
     wheel_source,
 )
 
-FILES = (*SOURCES, *EXAMPLES, "requirements.txt", "requirements.lock", "README.md", "LICENSE")
+FILES = (
+    *SOURCES,
+    *EXAMPLES,
+    "requirements.txt",
+    "requirements.lock",
+    "README.md",
+    "GUIDE.zh-CN.md",
+    "LICENSE",
+)
 
 
 def write_json(path, data):

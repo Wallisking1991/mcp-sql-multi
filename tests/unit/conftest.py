@@ -3,6 +3,7 @@
 import importlib
 import json
 import os
+import runpy
 import shutil
 import sys
 from pathlib import Path
@@ -12,13 +13,14 @@ import pyodbc
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+SOURCES = runpy.run_path(str(ROOT / "scripts" / "check.py"))["SOURCES"]
 
 
 @pytest.fixture
 def service(tmp_path, monkeypatch):
     folder = tmp_path / "app"
     folder.mkdir()
-    for name in ("db.py", "server.py"):
+    for name in SOURCES:
         shutil.copyfile(ROOT / name, folder / name)
     base = {"server": "example.invalid", "database": "Fixture"}
     reader = dict(base, user="tester", password_env="MCP_TEST_PASSWORD")
@@ -49,5 +51,5 @@ def service(tmp_path, monkeypatch):
         try:
             yield importlib.import_module("server")
         finally:
-            sys.modules.pop("server", None)
-            sys.modules.pop("db", None)
+            for name in SOURCES:
+                sys.modules.pop(Path(name).stem, None)

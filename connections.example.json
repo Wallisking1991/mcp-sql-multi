@@ -7,7 +7,35 @@
     "user": "your_sql_login",
     "password_env": "DEV_PASSWORD",
     "trust_cert": true,
-    "readonly": false
+    "readonly": false,
+    "sql_mode": "direct"
+  },
+  "review": {
+    "server": "your-test-server.example.com",
+    "database": "YourTestDatabase",
+    "auth": "sql",
+    "user": "your_reviewer_login",
+    "password_env": "REVIEW_PASSWORD",
+    "readonly": false,
+    "sql_mode": "confirm"
+  },
+  "actions": {
+    "server": "your-operations-server.example.com",
+    "database": "YourOperationsDatabase",
+    "auth": "sql",
+    "user": "your_action_login",
+    "password_env": "ACTIONS_PASSWORD",
+    "readonly": false,
+    "sql_mode": "tools_only",
+    "updates": {
+      "order_status": {
+        "schema": "dbo",
+        "table": "Orders",
+        "key": "OrderId",
+        "columns": ["Status"],
+        "max_rows": 10
+      }
+    }
   },
   "prod": {
     "server": "your-prod-server.database.windows.net",

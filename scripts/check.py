@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / "local"
 PYTHON = sys.executable
-SOURCES = ("db.py", "server.py")
+SOURCES = ("db.py", "server.py", "activity.py", "changes.py", "reports.py", "maintenance.py")
 EXAMPLES = ("connections.example.json", "examples/mcp.json", ".env.example")
 
 
